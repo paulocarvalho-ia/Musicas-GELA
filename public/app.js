@@ -20,7 +20,18 @@ const sb = temBanco ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabase
 let sessaoEmail = '';
 let offline = false;
 let instalar = null;      // evento de instalação do navegador (Android/computador)
-let editores = null;      // lista de e-mails com permissão de edição (carregada ao abrir Ajustes)
+let editores = null;      // lista de editores [{ email, papel }] (carregada ao abrir Ajustes; só o administrador vê)
+let souAdmin = false;
+// o que a pessoa logada pode fazer (vem do banco: meus_acessos)
+const SEM_ACESSO = { editor: false, admin: false, nome: '', musicas: false, excluir: false, repertorios: false, usuarios: false };
+let A = { ...SEM_ACESSO };
+let lixeira = [];         // músicas excluídas (só editores recebem; restaurar é do administrador)
+const ACESSOS = [
+  ['musicas', 'pode_musicas', 'Incluir e editar músicas', 'Músicas'],
+  ['excluir', 'pode_excluir', 'Excluir músicas', 'Excluir'],
+  ['repertorios', 'pode_repertorios', 'Criar, editar e excluir repertórios', 'Repertórios'],
+  ['usuarios', 'pode_usuarios', 'Convidar e gerenciar usuários', 'Usuários']
+];
 let linkEnviadoPara = '';
 const CACHE_DADOS = 'gela-dados-v1';
 
@@ -101,9 +112,11 @@ function lerCache() {
 }
 function usarDados(musicas, repertorios, config) {
   const previa = M && M.musicas.find(m => m.id === '__previa');
-  M = { config: config || {}, musicas: musicas.map(m => ({ id: m.id, titulo: m.titulo, autor: m.autor || '', categoria: m.categoria === 'agitada' ? 'agitada' : 'lenta', letra: m.letra || '', colunas: Number(m.colunas) || 0, escala: Number(m.escala) || 1 })) };
+  const conv = m => ({ id: m.id, titulo: m.titulo, autor: m.autor || '', categoria: m.categoria === 'agitada' ? 'agitada' : 'lenta', letra: m.letra || '', colunas: Number(m.colunas) || 0, escala: Number(m.escala) || 1, atualizado_por: m.atualizado_por || '', atualizado_em: m.atualizado_em || '' });
+  M = { config: config || {}, musicas: musicas.filter(m => !m.excluida_em).map(conv) };
+  lixeira = musicas.filter(m => m.excluida_em).map(m => ({ ...conv(m), excluida_em: m.excluida_em, excluida_por: m.excluida_por || '' })).sort((a, b) => String(b.excluida_em).localeCompare(String(a.excluida_em)));
   if (previa) M.musicas.push(previa);
-  R = { repertorios: repertorios.map(r => ({ id: r.id, nome: r.nome, data: r.data || '', ids: Array.isArray(r.ids) ? r.ids : [] })) };
+  R = { repertorios: repertorios.map(r => ({ id: r.id, nome: r.nome, data: r.data || '', ids: Array.isArray(r.ids) ? r.ids : [], atualizado_por: r.atualizado_por || '', atualizado_em: r.atualizado_em || '' })) };
 }
 
 /* Baixa tudo do banco. Se falhar, continua com a última cópia guardada no aparelho. */
@@ -167,18 +180,30 @@ const conferir = p => p.then(r => Object.assign(r, { conferir: true }));
 
 async function verificarEditor() {
   if (!sb) return;
-  let pode = false, email = '';
+  let acessos = { ...SEM_ACESSO }, email = '';
   try {
     const { data } = await sb.auth.getSession();
-    const s = data && data.session;
-    if (s) {
-      email = s.user.email || '';
-      const r = await sb.rpc('sou_editor');
-      pode = !r.error && r.data === true;
+    const ss = data && data.session;
+    if (ss) {
+      email = ss.user.email || '';
+      const r = await sb.rpc('meus_acessos');
+      if (!r.error && r.data) acessos = { ...SEM_ACESSO, ...r.data };
+      else {
+        // banco ainda sem a atualização 3: quem é editor pode tudo, como antes
+        const [e, ad] = await Promise.all([sb.rpc('sou_editor'), sb.rpc('sou_admin')]);
+        const ed = !e.error && e.data === true, adm = ed && !ad.error && ad.data === true;
+        acessos = { editor: ed, admin: adm, nome: '', musicas: ed, excluir: ed, repertorios: ed, usuarios: adm };
+      }
     }
   } catch (e) {}
   sessaoEmail = email;
-  if (pode !== podeEditar) { podeEditar = pode; if (ui.tela !== 'apresentar') render(); }
+  const mudou = JSON.stringify(acessos) !== JSON.stringify(A);
+  A = acessos; podeEditar = !!A.editor; souAdmin = !!A.admin;
+  if (!podeEditar) editores = null;
+  if (mudou) {
+    if (podeEditar) { agendarAtualizacao(); carregarEditores(); }
+    if (ui.tela !== 'apresentar') render();
+  }
 }
 
 /* ---------- navegação ---------- */
@@ -198,8 +223,60 @@ function filtrada() {
 
 function apresentar(fila, idx, repId) {
   ui.fila = fila; ui.idx = idx; ui.repId = repId || null; ui.ajuste = null; barraVisivel = false;
-  ui.tela = 'apresentar'; render();
+  ui.tela = 'apresentar'; render(); transmitir();
   try { navigator.wakeLock?.request('screen').catch(() => {}); } catch (e) {}
+}
+
+/* ---------- Tocar junto ----------
+   Com o modo ligado, o aparelho entra num canal ao vivo do Supabase (nada fica gravado).
+   Quem está logado como editor conduz: cada troca de música, tamanho, colunas ou saída é enviada.
+   Os demais aparelhos com o modo ligado acompanham. Quem entra depois pede o estado atual. */
+let junto = false; try { junto = localStorage.getItem('gela-junto') === '1'; } catch (e) {}
+let canalJunto = null, aplicandoRemoto = false;
+function estadoAtual() {
+  if (ui.tela !== 'apresentar') return { tela: 'fora' };
+  const m = atual(), a = m ? ajusteDe(m) : {};
+  return { tela: 'apresentar', fila: ui.fila, idx: ui.idx, repId: ui.repId, escala: a.escala || 1, colunas: a.colunas || 0 };
+}
+function transmitir() {
+  if (!junto || !canalJunto || !podeEditar || aplicandoRemoto) return;
+  if (ui.fila.includes('__previa') && ui.tela === 'apresentar') return; // prévia de música não vai para os outros
+  try { canalJunto.send({ type: 'broadcast', event: 'estado', payload: estadoAtual() }); } catch (e) {}
+}
+function receber(p) {
+  if (!junto || !p) return;
+  aplicandoRemoto = true;
+  try {
+    if (p.tela === 'fora') {
+      if (ui.tela === 'apresentar') { ui.ajuste = null; if (document.fullscreenElement) document.exitFullscreen?.(); ui.tela = ui.repId ? 'repertorios' : 'musicas'; render(); }
+      return;
+    }
+    const pedida = (p.fila || [])[p.idx];
+    const fila = (p.fila || []).filter(porId);
+    if (!fila.length || !porId(pedida)) agendarAtualizacao(); // música nova que este aparelho ainda não baixou
+    if (!fila.length) return;
+    let idx = fila.indexOf(pedida); if (idx < 0) idx = Math.max(0, Math.min(p.idx || 0, fila.length - 1));
+    const m = porId(fila[idx]);
+    ui.fila = fila; ui.idx = idx; ui.repId = p.repId || null;
+    ui.ajuste = m ? { id: m.id, escala: Number(p.escala) || 1, colunas: Number(p.colunas) || 0 } : null;
+    if (ui.tela !== 'apresentar') { barraVisivel = false; try { navigator.wakeLock?.request('screen').catch(() => {}); } catch (e) {} }
+    ui.tela = 'apresentar'; render();
+  } finally { aplicandoRemoto = false; }
+}
+function conectarJunto() {
+  if (!sb || canalJunto) return;
+  canalJunto = sb.channel('tocar-junto', { config: { broadcast: { self: false } } });
+  canalJunto
+    .on('broadcast', { event: 'estado' }, ({ payload }) => receber(payload))
+    .on('broadcast', { event: 'pedir' }, () => { if (podeEditar && ui.tela === 'apresentar') transmitir(); })
+    .subscribe(st => { if (st === 'SUBSCRIBED') { try { canalJunto.send({ type: 'broadcast', event: 'pedir', payload: {} }); } catch (e) {} transmitir(); } });
+}
+function ligarJunto(on) {
+  junto = on;
+  try { localStorage.setItem('gela-junto', on ? '1' : '0'); } catch (e) {}
+  if (on) { conectarJunto(); toast(podeEditar ? 'Tocar junto ligado: o que você apresentar aparece nos aparelhos que também estão com ele ligado.' : 'Tocar junto ligado: este aparelho vai acompanhar a apresentação de quem estiver conduzindo.'); }
+  else { if (canalJunto) { try { sb.removeChannel(canalJunto); } catch (e) {} canalJunto = null; } toast('Tocar junto desligado neste aparelho.'); }
+  render();
 }
 
 /* ---------- telas ---------- */
@@ -210,6 +287,7 @@ function topo() {
     <nav class="abas" aria-label="Seções">${aba('musicas', 'Músicas')}${aba('repertorios', 'Repertórios')}${podeEditar ? aba('ajustes', 'Ajustes') : ''}</nav>
     ${offline ? `<span class="chip-off" title="Mostrando a última cópia guardada neste aparelho">Sem internet</span>` : ''}
     ${instalar ? `<button class="btn-tela" data-a="instalar">Instalar app</button>` : ''}
+    ${sb ? `<button class="btn-tela btn-junto-topo" data-a="junto" aria-pressed="${junto}" title="Acompanhar ao vivo a apresentação em vários aparelhos">${junto ? '● Tocar junto' : 'Tocar junto'}</button>` : ''}
     <button class="btn-tela" data-a="cheia" title="Tela cheia">⛶ Tela cheia</button>
     ${sb && !podeEditar ? `<button class="btn-entrar" data-a="ir" data-v="entrar" title="Entrar para editar" aria-label="Entrar para editar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0 1 10 0v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><rect x="4.5" y="10" width="15" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>` : ''}
     <div class="logos" aria-hidden="true"><i class="logo-gela"></i><i class="logo-moc"></i></div>
@@ -231,7 +309,7 @@ function telaMusicas() {
   const seg = (v, r) => `<button data-a="cat" data-v="${v}" aria-pressed="${ui.cat === v}">${r} <em>${n(v)}</em></button>`;
   return `${repDestaque()}
   <div class="cabeca"><div><h1>Músicas</h1><p>Toque em uma música para projetar. Use as setas do teclado ou do passador para seguir.</p></div>
-    ${podeEditar ? `<div class="acoes"><button class="btn prim" data-a="musica-nova">+ Nova música</button></div>` : ''}</div>
+    ${A.musicas ? `<div class="acoes"><button class="btn prim" data-a="musica-nova">+ Nova música</button></div>` : ''}</div>
   <div class="filtros">
     <div class="seg" role="group" aria-label="Categoria">${seg('lenta', 'Lentas')}${seg('agitada', 'Agitadas')}${seg('todas', 'Todas')}</div>
     <input class="busca" id="busca" type="search" placeholder="Buscar por título, autor ou trecho" value="${esc(ui.busca)}" aria-label="Buscar música">
@@ -240,40 +318,42 @@ function telaMusicas() {
 }
 function gradeHTML() {
   const l = filtrada();
-  if (!M.musicas.length) return `<div class="vazio">Nenhuma música cadastrada ainda.${podeEditar ? ' Use “+ Nova música” para começar.' : ''}</div>`;
+  if (!M.musicas.length) return `<div class="vazio">Nenhuma música cadastrada ainda.${A.musicas ? ' Use “+ Nova música” para começar.' : ''}</div>`;
   if (!l.length) return `<div class="vazio">Nenhuma música encontrada para “${esc(ui.busca)}”.</div>`;
   return `<div class="grade">${l.map(m => `<div class="item">
     <button class="musica" data-a="abrir" data-v="${m.id}">
       ${ui.cat === 'todas' ? `<p class="tag tag-${m.categoria}">${m.categoria === 'lenta' ? 'Lenta' : 'Agitada'}</p>` : ''}
       <b>${esc(m.titulo)}</b><span>${esc(m.autor || '—')}</span></button>
-    ${podeEditar ? `<button class="lapis" data-a="musica-editar" data-v="${m.id}" aria-label="Editar ${esc(m.titulo)}">Editar</button>` : ''}
+    ${A.musicas || A.excluir ? `<button class="lapis" data-a="musica-editar" data-v="${m.id}" aria-label="${A.musicas ? 'Editar' : 'Abrir'} ${esc(m.titulo)}">${A.musicas ? 'Editar' : 'Abrir'}</button>` : ''}
   </div>`).join('')}</div>`;
 }
 
 function telaMusicaEditar() {
   const r = ui.rasc;
   const novo = !r.id;
-  return `<div class="cabeca"><div><h1>${novo ? 'Nova música' : 'Editar música'}</h1>
-    <p>Deixe uma linha em branco entre as estrofes; o app usa isso para montar as colunas na TV.</p></div></div>
-  <div class="form">
+  const so = A.musicas ? '' : ' readonly';
+  const m = !novo && porId(r.id);
+  return `<div class="cabeca"><div><h1>${novo ? 'Nova música' : A.musicas ? 'Editar música' : esc(r.titulo)}</h1>
+    <p>${A.musicas ? 'Deixe uma linha em branco entre as estrofes; o app usa isso para montar as colunas na TV.' : 'Você pode mandar esta música para a lixeira, mas não editar a letra.'}</p>${m ? alteradoHTML(m) : ''}</div></div>
+  <div class="form${A.musicas ? '' : ' so-leitura'}">
     <div class="duas">
-      <div class="campo"><label for="f-titulo">Título</label><input id="f-titulo" data-campo="titulo" value="${esc(r.titulo)}" autocomplete="off"></div>
+      <div class="campo"><label for="f-titulo">Título</label><input id="f-titulo" data-campo="titulo" value="${esc(r.titulo)}" autocomplete="off"${so}></div>
       <div class="campo"><label>Categoria</label><div class="seg" role="group">
-        <button type="button" data-a="f-cat" data-v="lenta" aria-pressed="${r.categoria === 'lenta'}">Lenta</button>
-        <button type="button" data-a="f-cat" data-v="agitada" aria-pressed="${r.categoria === 'agitada'}">Agitada</button></div></div>
+        <button type="button" data-a="f-cat" data-v="lenta" aria-pressed="${r.categoria === 'lenta'}"${A.musicas ? '' : ' disabled'}>Lenta</button>
+        <button type="button" data-a="f-cat" data-v="agitada" aria-pressed="${r.categoria === 'agitada'}"${A.musicas ? '' : ' disabled'}>Agitada</button></div></div>
     </div>
-    <div class="campo"><label for="f-autor">Autor</label><input id="f-autor" data-campo="autor" value="${esc(r.autor)}" autocomplete="off"></div>
-    <div class="campo"><label for="f-letra">Letra</label><textarea id="f-letra" data-campo="letra" spellcheck="false">${esc(r.letra)}</textarea>
+    <div class="campo"><label for="f-autor">Autor</label><input id="f-autor" data-campo="autor" value="${esc(r.autor)}" autocomplete="off"${so}></div>
+    <div class="campo"><label for="f-letra">Letra</label><textarea id="f-letra" data-campo="letra" spellcheck="false"${so}>${esc(r.letra)}</textarea>
       <small>Também dá para carregar um arquivo .txt: a 1ª linha vira o título e a 2ª, entre parênteses, o autor.</small></div>
     <div class="acoes">
-      <button class="btn prim" data-a="musica-salvar">Salvar</button>
-      <label class="btn" for="f-arquivo">Carregar .txt</label><input id="f-arquivo" type="file" accept=".txt,text/plain" hidden>
+      ${A.musicas ? `<button class="btn prim" data-a="musica-salvar">Salvar</button>
+      <label class="btn" for="f-arquivo">Carregar .txt</label><input id="f-arquivo" type="file" accept=".txt,text/plain" hidden>` : ''}
       ${r.letra.trim() ? `<button class="btn" data-a="musica-previa">Ver na tela</button>` : ''}
-      <button class="btn" data-a="ir" data-v="musicas">Cancelar</button>
-      ${!novo ? `<button class="btn perigo" data-a="musica-excluir">Excluir música</button>` : ''}
+      <button class="btn" data-a="ir" data-v="musicas">${A.musicas ? 'Cancelar' : 'Voltar'}</button>
+      ${!novo && A.excluir ? `<button class="btn perigo" data-a="musica-excluir">Excluir música</button>` : ''}
     </div>
-    ${ui.confirmar === 'musica' ? `<div class="confirma" role="alert"><span>Excluir “${esc(r.titulo)}” de vez? Ela também sai dos repertórios.</span>
-      <button class="btn perigo" data-a="musica-excluir-sim">Excluir</button><button class="btn" data-a="nao">Manter</button></div>` : ''}
+    ${ui.confirmar === 'musica' ? `<div class="confirma" role="alert"><span>Mandar “${esc(r.titulo)}” para a lixeira? Ela some da lista e dos repertórios${souAdmin ? '; você pode restaurá-la em Ajustes → Lixeira' : '; só o administrador pode restaurá-la'}.</span>
+      <button class="btn perigo" data-a="musica-excluir-sim">Mandar para a lixeira</button><button class="btn" data-a="nao">Manter</button></div>` : ''}
   </div>`;
 }
 
@@ -285,16 +365,16 @@ function telaRepertorios() {
     return fa ? (a.data || '').localeCompare(b.data || '') : (b.data || '').localeCompare(a.data || '');
   });
   return `<div class="cabeca"><div><h1>Repertórios</h1><p>Monte a sequência de cada encontro e apresente na ordem.</p></div>
-    ${podeEditar ? `<div class="acoes"><button class="btn prim" data-a="rep-novo">+ Novo repertório</button></div>` : ''}</div>
+    ${A.repertorios ? `<div class="acoes"><button class="btn prim" data-a="rep-novo">+ Novo repertório</button></div>` : ''}</div>
   ${lista.length ? `<div class="reps">${lista.map(r => {
     const d = dataObj(r.data);
     const nomes = r.ids.map(porId).filter(Boolean).map(m => m.titulo);
     return `<article class="rep ${r.data && r.data < h ? 'passado' : ''}">
       <div class="data">${d ? `<b>${d.getDate()}</b><small>${esc(fmtData(r.data, { month: 'short' }).replace('.', ''))}</small><small>${esc(fmtData(r.data, { weekday: 'short' }).replace('.', ''))}</small>` : '<small>Sem data</small>'}</div>
-      <div><h3>${esc(r.nome)}</h3><p>${nomes.length} ${nomes.length === 1 ? 'música' : 'músicas'} · ${esc(nomes.join(' · ') || 'vazio')}</p></div>
+      <div><h3>${esc(r.nome)}</h3><p>${nomes.length} ${nomes.length === 1 ? 'música' : 'músicas'} · ${esc(nomes.join(' · ') || 'vazio')}</p>${podeEditar ? alteradoHTML(r) : ''}</div>
       <div class="acoes">
         <button class="btn sol mini" data-a="rep-apresentar" data-v="${r.id}" ${nomes.length ? '' : 'disabled'}>▶ Apresentar</button>
-        ${podeEditar ? `<button class="btn mini" data-a="rep-editar" data-v="${r.id}">Editar</button>
+        ${A.repertorios ? `<button class="btn mini" data-a="rep-editar" data-v="${r.id}">Editar</button>
         <button class="btn mini" data-a="rep-duplicar" data-v="${r.id}">Duplicar</button>
         <button class="btn mini perigo" data-a="rep-excluir" data-v="${r.id}">Excluir</button>` : ''}
       </div>
@@ -302,7 +382,7 @@ function telaRepertorios() {
         <button class="btn perigo" data-a="rep-excluir-sim" data-v="${r.id}">Excluir</button><button class="btn" data-a="nao">Manter</button></div>` : ''}
     </article>`;
   }).join('')}</div>`
-  : `<div class="vazio">Nenhum repertório ainda.${podeEditar ? ' Crie um com “+ Novo repertório”, dê um nome e uma data e escolha as músicas na ordem.' : ''}</div>`}`;
+  : `<div class="vazio">Nenhum repertório ainda.${A.repertorios ? ' Crie um com “+ Novo repertório”, dê um nome e uma data e escolha as músicas na ordem.' : ''}</div>`}`;
 }
 
 function telaRepEditar() {
@@ -340,15 +420,48 @@ function escolhaHTML() {
     return `<button data-a="seq-poe" data-v="${m.id}" ${ja ? 'disabled' : ''}><span>${esc(m.titulo)}</span><em>${ja ? 'na lista' : (m.categoria === 'lenta' ? 'lenta' : 'agitada')}</em></button>`; }).join('');
 }
 
+function fmtQuando(iso) {
+  const d = iso ? new Date(iso) : null;
+  if (!d || isNaN(d)) return '';
+  return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: d.getFullYear() === new Date().getFullYear() ? undefined : '2-digit' }) + ' às ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
+function nomeDe(email) {
+  if (!email) return '';
+  const p = (editores || []).find(e => e.email === email);
+  return (p && p.nome) || email.split('@')[0];
+}
+function alteradoHTML(x) {
+  if (!x || !x.atualizado_por) return '';
+  return `<small class="alterado">Última alteração: ${esc(nomeDe(x.atualizado_por))}, ${esc(fmtQuando(x.atualizado_em))}</small>`;
+}
+function chipsAcessos(e) {
+  if (e.papel === 'admin') return `<span class="chip adm">Administrador</span>`;
+  const l = ACESSOS.filter(([k, col]) => e[col]).map(([, , , curto]) => `<span class="chip">${curto}</span>`);
+  return l.length ? l.join('') : `<span class="chip vazio">Sem acessos</span>`;
+}
+// quem convida só mexe em quem tem acessos que ele também tem
+const cabeEmMim = e => ACESSOS.every(([k, col]) => !e[col] || A[k]);
+function caixasAcesso(prefixo, marcados) {
+  return `<fieldset class="caixas"><legend>O que essa pessoa pode fazer</legend>
+    ${ACESSOS.map(([k, col, rotulo]) => `<label class="caixa${A[k] ? '' : ' off'}"><input type="checkbox" id="${prefixo}-${k}" ${marcados[col] ? 'checked' : ''} ${A[k] ? '' : 'disabled'}> ${rotulo}${A[k] ? '' : ' <em>(você não tem este acesso)</em>'}</label>`).join('')}
+  </fieldset>`;
+}
+function lerCaixas(prefixo) {
+  const o = {}; ACESSOS.forEach(([k, col]) => { const el = $('#' + prefixo + '-' + k); o[col] = !!(el && el.checked && A[k]); }); return o;
+}
+
 function telaAjustes() {
-  return `<div class="cabeca"><div><h1>Ajustes</h1><p>Escolha o emblema que aparece no app.</p></div></div>
+  const meus = ACESSOS.filter(([k]) => A[k]).map(([, , rotulo]) => rotulo);
+  return `<div class="cabeca"><div><h1>Ajustes</h1></div></div>
+  ${souAdmin ? `<div class="cabeca sub"><div><h2>Aparência</h2><p>Escolha o emblema que aparece no topo do app.</p></div></div>
   <div class="emblemas">${Object.entries(EMBLEMAS).map(([k, [nome, svg]]) =>
-    `<button class="emb" data-a="emblema" data-v="${k}" aria-pressed="${(M.config.emblema || 'girassol') === k}">${svg()}<b>${nome}</b></button>`).join('')}</div>
-  <div class="cabeca"><div><h1 style="font-size:1.4rem">Cópia de segurança</h1><p>Baixa todas as músicas e repertórios em um arquivo.</p></div></div>
+    `<button class="emb" data-a="emblema" data-v="${k}" aria-pressed="${(M.config.emblema || 'girassol') === k}">${svg()}<b>${nome}</b></button>`).join('')}</div>` : ''}
+  ${A.usuarios ? `<div class="cabeca sub"><div><h2>Usuários</h2><p>Quem pode editar e o que cada pessoa pode fazer. ${souAdmin ? 'Você é o administrador e tem todos os acessos.' : 'Você só pode dar ou alterar acessos que você mesmo tem.'}</p></div></div>
+  ${editoresHTML()}` : ''}
+  ${souAdmin ? lixeiraHTML() : ''}
+  <div class="cabeca sub"><div><h2>Cópia de segurança</h2><p>Baixa todas as músicas e repertórios em um arquivo.</p></div></div>
   <div class="acoes"><button class="btn" data-a="backup">Baixar cópia (.json)</button></div>
-  <div class="cabeca"><div><h1 style="font-size:1.4rem">Editores</h1><p>Quem está nesta lista pode incluir músicas, montar repertórios e mudar os ajustes.</p></div></div>
-  ${editoresHTML()}
-  <div class="cabeca"><div><h1 style="font-size:1.4rem">Sua conta</h1><p>Você está editando como <b>${esc(sessaoEmail)}</b>.</p></div></div>
+  <div class="cabeca sub"><div><h2>Sua conta</h2><p>Você está editando como <b>${esc(sessaoEmail)}</b>${souAdmin ? ', com todos os acessos (administrador).' : meus.length ? '. Seus acessos: ' + esc(meus.join(', ').toLowerCase()) + '.' : ', mas ainda sem acessos.'}</p></div></div>
   <div class="acoes"><button class="btn" data-a="ir" data-v="senha">Alterar minha senha</button><button class="btn" data-a="sair-conta">Sair da conta</button></div>`;
 }
 
@@ -356,22 +469,54 @@ function editoresHTML() {
   if (!editores) return `<div class="aviso">Carregando a lista…</div>`;
   const eu = sessaoEmail.toLowerCase();
   return `<div class="painel editores">
-    <ul class="lista-ed">${editores.map(e => `<li><span>${esc(e)}${e.toLowerCase() === eu ? ' <em>(você)</em>' : ''}</span>
-      ${e.toLowerCase() === eu ? '' : (ui.confirmar === 'ed:' + e
-        ? `<span class="acoes"><button class="btn mini perigo" data-a="ed-remover-sim" data-v="${esc(e)}">Confirmar remoção</button><button class="btn mini" data-a="nao">Manter</button></span>`
-        : `<button class="btn mini perigo" data-a="ed-remover" data-v="${esc(e)}">Remover</button>`)}</li>`).join('')}</ul>
+    <ul class="lista-ed">${editores.map(e => {
+      const meu = e.email === eu, adm = e.papel === 'admin', mexe = !meu && !adm && cabeEmMim(e);
+      let botoes = '';
+      if (mexe) botoes = ui.confirmar === 'ed:' + e.email
+        ? `<span class="acoes"><button class="btn mini perigo" data-a="ed-remover-sim" data-v="${esc(e.email)}">Confirmar remoção</button><button class="btn mini" data-a="nao">Manter</button></span>`
+        : `<span class="acoes"><button class="btn mini" data-a="ed-alterar" data-v="${esc(e.email)}">Alterar acessos</button><button class="btn mini" data-a="ed-convite" data-v="${esc(e.email)}">Reenviar convite</button><button class="btn mini perigo" data-a="ed-remover" data-v="${esc(e.email)}">Remover</button></span>`;
+      const quem = `<span class="quem"><b>${esc(e.nome || e.email.split('@')[0])}${meu ? ' <em>(você)</em>' : ''}</b><small>${esc(e.email)}${e.convidado_por && !adm ? ' · convidado por ' + esc(nomeDe(e.convidado_por)) : ''}</small><span class="chips">${chipsAcessos(e)}</span></span>`;
+      const form = ui.edAlterar === e.email && mexe ? `<form class="ed-acessos" id="form-acessos" data-email="${esc(e.email)}" novalidate>${caixasAcesso('al', e)}
+        <div class="acoes"><button class="btn prim mini" type="submit">Salvar acessos</button><button class="btn mini" type="button" data-a="ed-alterar-fechar">Cancelar</button></div></form>` : '';
+      return `<li>${quem}${botoes}${form}</li>`;
+    }).join('')}</ul>
     <form class="ed-novo" id="form-editor" novalidate>
-      <label for="ed-email">Adicionar editor</label>
-      <div class="linha-form"><input id="ed-email" type="email" placeholder="email@dapessoa.com" autocomplete="off"><button class="btn prim" type="submit">Adicionar</button></div>
-      <small>Depois de adicionar, avise a pessoa: ela abre o app, toca no cadeado e escolhe <b>Primeiro acesso ou esqueci minha senha</b>. Chega um link no e-mail dela para criar a senha.</small>
+      <h3>Convidar pessoa</h3>
+      <div class="duas"><div class="campo"><label for="ed-nome">Nome</label><input id="ed-nome" autocomplete="off" placeholder="Como vai aparecer no app"></div>
+      <div class="campo"><label for="ed-email">E-mail</label><input id="ed-email" type="email" placeholder="email@dapessoa.com" autocomplete="off"></div></div>
+      ${caixasAcesso('cv', { pode_musicas: true, pode_repertorios: true })}
+      <div class="acoes"><button class="btn prim" type="submit">Enviar convite</button></div>
+      <small>A pessoa recebe um e-mail com o link de acesso. Ao tocar nele, o app abre e pede para ela criar uma senha. O link vale por 1 hora; se vencer, use <b>Reenviar convite</b>.</small>
     </form>
   </div>`;
 }
+
+function lixeiraHTML() {
+  return `<div class="cabeca sub"><div><h2>Lixeira</h2><p>Músicas excluídas ficam aqui até você restaurar ou apagar de vez.</p></div></div>
+  ${lixeira.length ? `<ul class="lista-ed lixeira">${lixeira.map(m => `<li><span class="quem"><b>${esc(m.titulo)}</b><small>Excluída por ${esc(nomeDe(m.excluida_por) || 'alguém')}, ${esc(fmtQuando(m.excluida_em))}</small></span>
+    ${ui.confirmar === 'lx:' + m.id
+      ? `<span class="acoes"><button class="btn mini perigo" data-a="lx-apagar-sim" data-v="${esc(m.id)}">Apagar para sempre</button><button class="btn mini" data-a="nao">Manter</button></span>`
+      : `<span class="acoes"><button class="btn mini" data-a="lx-restaurar" data-v="${esc(m.id)}">Restaurar</button><button class="btn mini perigo" data-a="lx-apagar" data-v="${esc(m.id)}">Apagar de vez</button></span>`}</li>`).join('')}</ul>`
+  : `<div class="vazio">A lixeira está vazia.</div>`}`;
+}
+
 async function carregarEditores() {
   if (!sb || !podeEditar) return;
-  const r = await sb.from('editores').select('email').order('email');
-  editores = r.error ? [] : r.data.map(x => x.email);
-  if (ui.tela === 'ajustes') render();
+  const r = await sb.from('editores').select('*').order('nome').order('email');
+  if (r.error) { editores = editores || []; return; }
+  editores = r.data.map(x => ({ email: x.email, nome: x.nome || '', papel: x.papel || 'editor', convidado_por: x.convidado_por || '',
+    pode_musicas: !!x.pode_musicas, pode_excluir: !!x.pode_excluir, pode_repertorios: !!x.pode_repertorios, pode_usuarios: !!x.pode_usuarios }))
+    .sort((a, b) => (a.papel === 'admin' ? -1 : b.papel === 'admin' ? 1 : (a.nome || a.email).localeCompare(b.nome || b.email, 'pt-BR')));
+  if (['ajustes', 'repertorios', 'musica-editar'].includes(ui.tela)) render();
+}
+/* Manda o link de acesso para o e-mail da pessoa. Não mexe na sessão de quem está enviando. */
+async function convidar(email) {
+  const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true, emailRedirectTo: location.origin + location.pathname } });
+  if (!error) return { ok: true };
+  const t = String(error.message || '');
+  if (/rate|seconds|too many/i.test(t)) return { ok: false, msg: 'Um convite acabou de ser enviado para esse e-mail. Espere um minuto para reenviar.' };
+  if (/not authorized|Signups not allowed/i.test(t)) return { ok: false, msg: 'O envio de e-mails não está configurado no Supabase (SMTP ou cadastros desligados).' };
+  return { ok: false, msg: msgErro(error) };
 }
 
 function telaRecuperar() {
@@ -424,7 +569,7 @@ function telaApresentar() {
   const col = (v, r) => `<button data-a="col" data-v="${v}" aria-pressed="${a.colunas === v}">${r}</button>`;
   return `<div class="show${barraVisivel ? ' ativo' : ''}" id="show">
     <header class="show-topo"><h1>${esc(m.titulo)}${m.autor ? `<small>${esc(m.autor)}</small>` : ''}</h1>
-      <div class="show-pos">${rep ? esc(rep.nome) + ' · ' : ''}${ui.idx + 1} de ${ui.fila.length}</div></header>
+      <div class="show-pos">${junto && sb ? '<span class="junto-on">● junto</span> ' : ''}${rep ? esc(rep.nome) + ' · ' : ''}${ui.idx + 1} de ${ui.fila.length}</div></header>
     <main class="palco" id="palco"><div class="letra" id="letra">${letraHTML(m.letra)}</div></main>
     <nav class="show-barra" aria-label="Controles da apresentação">
       <button data-a="ant" ${ui.idx ? '' : 'disabled'}>◀ Anterior</button>
@@ -434,7 +579,8 @@ function telaApresentar() {
       <button data-a="maior" aria-label="Aumentar letra">A+</button>
       ${col(0, 'Auto <span id="nauto"></span>')}${col(1, '1')}${col(2, '2')}${col(3, '3')}
       <button data-a="cheia">⛶</button>
-      ${mudou && podeEditar ? `<button class="salvar" data-a="ajuste-salvar">Salvar ajuste</button>` : ''}
+      ${sb ? `<button class="btn-junto" data-a="junto" aria-pressed="${junto}">${junto ? (podeEditar ? '● Conduzindo' : '● Acompanhando') : 'Tocar junto'}</button>` : ''}
+      ${mudou && A.musicas ? `<button class="salvar" data-a="ajuste-salvar">Salvar ajuste</button>` : ''}
       <span class="sep"></span>
       <button class="prox" data-a="prox" ${prox ? '' : 'disabled'}>${prox ? 'Próxima: ' + esc(prox.titulo) + ' ▶' : 'Fim da lista'}</button>
     </nav>
@@ -507,12 +653,12 @@ function alternarBarra() { clearTimeout(tBarra); barraVisivel = !barraVisivel; a
 function mudar(d) {
   const i = ui.idx + d;
   if (i < 0 || i >= ui.fila.length) { if (d > 0) toast('Esta é a última música da lista.'); return; }
-  ui.idx = i; ui.ajuste = null; render();
+  ui.idx = i; ui.ajuste = null; render(); transmitir();
 }
 function ajusteMuda(f) {
   const m = atual(); if (!m) return;
   const a = { ...ajusteDe(m) }; f(a); ui.ajuste = a;
-  render();
+  render(); transmitir();
 }
 function telaCheia() {
   try {
@@ -526,6 +672,8 @@ function render() {
   if (erroCarga) { app.innerHTML = `<div class="casca"><div class="carregando"><div><h1 style="font-family:var(--f-titulo);font-weight:400">Não foi possível abrir os cânticos</h1><p>${esc(erroCarga)}</p><button class="btn" onclick="location.reload()">Tentar de novo</button></div></div></div>`; return; }
   if (!M || !R) { app.innerHTML = `<div class="casca"><div class="carregando"><div>${girassolSVG()}<p>Carregando os cânticos…</p></div></div></div>`; return; }
   if (!podeEditar && ['musica-editar', 'rep-editar', 'ajustes'].includes(ui.tela)) ui.tela = 'musicas';
+  if (ui.tela === 'musica-editar' && !(A.musicas || A.excluir)) ui.tela = 'musicas';
+  if (ui.tela === 'rep-editar' && !A.repertorios) ui.tela = 'repertorios';
   if (ui.tela === 'senha' && !sessaoEmail) ui.tela = 'musicas';
   if (ui.tela === 'musica-editar' && !ui.rasc) ui.tela = 'musicas';
   if (ui.tela === 'rep-editar' && !ui.repRasc) ui.tela = 'repertorios';
@@ -560,7 +708,7 @@ const acoes = {
   nao: () => { ui.confirmar = null; render(); },
   abrir: v => { const l = filtrada().map(m => m.id); apresentar(l, Math.max(0, l.indexOf(v))); },
   prox: () => mudar(1), ant: () => mudar(-1),
-  sair: () => { M.musicas = M.musicas.filter(m => m.id !== '__previa'); const voltar = ui.repId ? 'repertorios' : (ui.voltar || 'musicas'); ui.ajuste = null; if (document.fullscreenElement) document.exitFullscreen?.(); ir(ui.voltarPara || voltar); ui.voltarPara = null; },
+  sair: () => { M.musicas = M.musicas.filter(m => m.id !== '__previa'); const voltar = ui.repId ? 'repertorios' : (ui.voltar || 'musicas'); ui.ajuste = null; if (document.fullscreenElement) document.exitFullscreen?.(); ir(ui.voltarPara || voltar); ui.voltarPara = null;  transmitir(); },
   maior: () => ajusteMuda(a => { a.escala = Math.min(1.6, Math.round((a.escala + 0.08) * 100) / 100); }),
   menor: () => ajusteMuda(a => { a.escala = Math.max(0.5, Math.round((a.escala - 0.08) * 100) / 100); }),
   col: v => ajusteMuda(a => { a.colunas = Number(v); }),
@@ -592,9 +740,7 @@ const acoes = {
   'musica-excluir': () => { ui.confirmar = 'musica'; render(); },
   'musica-excluir-sim': async () => {
     const id = ui.rasc.id; const t = ui.rasc.titulo;
-    const passos = R.repertorios.filter(r => r.ids.includes(id)).map(r => () => conferir(sb.from('repertorios').update({ ids: r.ids.filter(x => x !== id) }).eq('id', r.id).select('id')));
-    passos.push(() => conferir(sb.from('musicas').delete().eq('id', id).select('id')));
-    if (await gravar(passos, '“' + t + '” foi excluída.')) { ui.rasc = null; ui.confirmar = null; ir('musicas'); }
+    if (await gravar([() => conferir(sb.from('musicas').update({ excluida_em: new Date().toISOString() }).eq('id', id).select('id'))], '“' + t + '” foi para a lixeira.')) { ui.rasc = null; ui.confirmar = null; ir('musicas'); }
   },
 
   'rep-novo': () => { ui.repRasc = { novo: true, id: novoId('rep'), nome: '', data: hoje(), ids: [] }; ui.repBusca = ''; ir('rep-editar'); },
@@ -629,10 +775,28 @@ const acoes = {
   },
   'recuperar-outro': () => { linkEnviadoPara = ''; render(); },
   'ed-remover': v => { ui.confirmar = 'ed:' + v; render(); },
+  junto: () => { if (!sb) { toast('O Tocar junto precisa da conexão com o banco.'); return; } ligarJunto(!junto); },
+  'ed-alterar': v => { ui.edAlterar = v; ui.confirmar = null; render(); },
+  'ed-alterar-fechar': () => { ui.edAlterar = null; render(); },
+  'lx-restaurar': async v => {
+    const m = lixeira.find(x => x.id === v);
+    if (await gravar([() => conferir(sb.from('musicas').update({ excluida_em: null }).eq('id', v).select('id'))], '“' + (m ? m.titulo : 'Música') + '” voltou para a lista.')) render();
+  },
+  'lx-apagar': v => { ui.confirmar = 'lx:' + v; render(); },
+  'lx-apagar-sim': async v => {
+    const m = lixeira.find(x => x.id === v);
+    const passos = R.repertorios.filter(r => r.ids.includes(v)).map(r => () => conferir(sb.from('repertorios').update({ ids: r.ids.filter(x => x !== v) }).eq('id', r.id).select('id')));
+    passos.push(() => conferir(sb.from('musicas').delete().eq('id', v).select('id')));
+    if (await gravar(passos, '“' + (m ? m.titulo : 'Música') + '” foi apagada para sempre.')) { ui.confirmar = null; render(); }
+  },
+  'ed-convite': async v => {
+    ocupado(true);
+    try { const r = await convidar(v); toast(r.ok ? 'Convite reenviado para ' + v + '.' : r.msg); } finally { ocupado(false); }
+  },
   'ed-remover-sim': async v => {
     if (await gravar([() => conferir(sb.from('editores').delete().eq('email', v).select('email'))], v + ' não é mais editor.')) { ui.confirmar = null; await carregarEditores(); }
   },
-  'sair-conta': async () => { try { await sb.auth.signOut(); } catch (e) {} podeEditar = false; sessaoEmail = ''; toast('Você saiu da conta.'); ir('musicas'); },
+  'sair-conta': async () => { try { await sb.auth.signOut(); } catch (e) {} podeEditar = false; souAdmin = false; A = { ...SEM_ACESSO }; editores = null; lixeira = []; sessaoEmail = ''; toast('Você saiu da conta.'); ir('musicas'); },
   instalar: async () => {
     if (!instalar) return;
     const ev = instalar; instalar = null;
@@ -698,7 +862,7 @@ document.addEventListener('submit', async e => {
     try {
       const lib = await sb.rpc('email_liberado', { e: email });
       if (lib.error) { toast(msgErro(lib.error)); return; }
-      if (lib.data !== true) { toast('Este e-mail não está na lista de editores. Peça a um editor para incluir você em Ajustes.'); return; }
+      if (lib.data !== true) { toast('Este e-mail não está na lista de editores. Peça ao administrador do app para enviar um convite.'); return; }
       const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true, emailRedirectTo: location.origin + location.pathname } });
       if (error) {
         const t = String(error.message || '');
@@ -722,12 +886,23 @@ document.addEventListener('submit', async e => {
     } finally { ocupado(false); }
     return;
   }
+  if (id === 'form-acessos') {
+    e.preventDefault();
+    const email = e.target.dataset.email, novos = lerCaixas('al');
+    if (await gravar([() => conferir(sb.from('editores').update(novos).eq('email', email).select('email'))], 'Acessos de ' + nomeDe(email) + ' atualizados.')) { ui.edAlterar = null; await carregarEditores(); }
+    return;
+  }
   if (id === 'form-editor') {
     e.preventDefault();
-    const email = $('#ed-email').value.trim().toLowerCase();
+    const email = $('#ed-email').value.trim().toLowerCase(), nome = $('#ed-nome').value.trim(), acessos = lerCaixas('cv');
+    if (!Object.values(acessos).some(Boolean)) { toast('Marque pelo menos um acesso.'); return; }
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('Digite um e-mail válido.'); return; }
-    if ((editores || []).some(x => x.toLowerCase() === email)) { toast('Esse e-mail já é editor.'); return; }
-    if (await gravar([() => sb.from('editores').insert({ email }).select('email')], email + ' agora é editor. Avise a pessoa para fazer o primeiro acesso.')) await carregarEditores();
+    if ((editores || []).some(x => x.email === email)) { toast('Esse e-mail já é editor. Se a pessoa não recebeu o convite, use Reenviar convite.'); return; }
+    if (await gravar([() => sb.from('editores').insert({ email, nome, papel: 'editor', ...acessos }).select('email')], email + ' foi incluído.')) {
+      ocupado(true);
+      try { const r = await convidar(email); toast(r.ok ? 'Convite enviado para ' + email + '.' : email + ' foi incluído, mas o convite não saiu: ' + r.msg); } finally { ocupado(false); }
+      await carregarEditores();
+    }
     return;
   }
   if (id !== 'form-entrar') return;
@@ -777,6 +952,7 @@ async function carregar() {
     }
     // a biblioteca pede para não chamar o banco dentro deste aviso; por isso o setTimeout
     sb.auth.onAuthStateChange(() => setTimeout(verificarEditor, 0));
+    if (junto) conectarJunto();
     sb.channel('gela').on('postgres_changes', { event: '*', schema: 'public' }, () => agendarAtualizacao()).subscribe();
     // ao voltar para o app (tela que dormiu, aba que ficou escondida), confere se há novidades
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') agendarAtualizacao(); });

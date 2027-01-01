@@ -1,7 +1,7 @@
 /* Guarda o app no aparelho para abrir rápido e funcionar sem internet.
    Arquivos do app: busca a versão nova na internet e, se não houver conexão, usa a guardada.
    Fontes do Google: usa a guardada. As músicas vêm do banco e o app guarda a última cópia sozinho. */
-const VERSAO = 'gela-v2';
+const VERSAO = 'gela-v4';
 const ARQUIVOS = [
   './', 'index.html', 'estilo.css', 'app.js', 'config.js', 'vendor/supabase.js',
   'dados-iniciais.json', 'manifest.webmanifest', 'fontes/noto-music.woff2',

@@ -203,3 +203,31 @@ button.link{background:none;border:0;padding:.2rem 0;color:var(--lenta);font-wei
 .ed-novo small{color:var(--suave)}
 .linha-form{display:flex;gap:.5rem;flex-wrap:wrap}
 .linha-form input{flex:1;min-width:12rem;border:1px solid var(--linha);background:var(--sup);border-radius:10px;padding:.6rem .8rem}
+
+/* Acessos, lixeira, histórico */
+.cabeca.sub{padding-block:1.4rem .6rem}
+.cabeca.sub h2{font-family:var(--f-titulo);font-weight:400;font-size:1.4rem;margin:0}
+.alterado{display:block;color:var(--suave);font-size:.8rem;margin-top:.3rem}
+.so-leitura input[readonly],.so-leitura textarea[readonly]{background:var(--sup2);color:var(--suave)}
+.quem{display:grid;gap:.15rem;min-width:0}
+.quem b{overflow-wrap:anywhere}
+.quem small{color:var(--suave);overflow-wrap:anywhere}
+.chips{display:flex;gap:.3rem;flex-wrap:wrap;margin-top:.2rem}
+.chip{font-size:.72rem;font-weight:700;letter-spacing:.03em;padding:.15rem .5rem;border-radius:999px;background:var(--lenta-fundo);color:var(--lenta)}
+.chip.adm{background:var(--sol);color:#1c1405}
+.chip.vazio{background:var(--sup);color:var(--suave);border:1px solid var(--linha)}
+.lista-ed li{align-items:flex-start}
+.ed-acessos{flex-basis:100%;display:grid;gap:.6rem;border-top:1px solid var(--linha);padding-top:.7rem}
+.ed-novo h3{margin:.2rem 0;font-size:1rem}
+.caixas{border:1px solid var(--linha);border-radius:10px;padding:.6rem .8rem;display:grid;gap:.45rem;margin:0}
+.caixas legend{font-weight:700;font-size:.85rem;padding:0 .3rem}
+.caixa{display:flex;gap:.55rem;align-items:center;cursor:pointer}
+.caixa input{width:1.1rem;height:1.1rem;accent-color:var(--lenta)}
+.caixa.off{color:var(--suave);cursor:default}
+.caixa em{font-style:normal;font-size:.8rem}
+.lixeira li{background:var(--sup)}
+
+/* Tocar junto */
+.btn-junto-topo[aria-pressed="true"]{background:var(--sol);border-color:var(--sol);color:#1c1405}
+.show-barra .btn-junto[aria-pressed="true"]{background:#2f5597;border-color:#2f5597;color:#fff}
+.junto-on{color:#f2b51d;font-weight:700;margin-right:.4em}

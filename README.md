@@ -22,13 +22,29 @@ App para projetar as letras dos cânticos da Mocidade Espírita Ranulfo Xavier (
 2. **Chaves:** em Project Settings › API Keys, copie o *Project URL* e a chave *publishable* (ou *anon public*) para `public/config.js`. Nunca use a chave *secret* / *service_role*.
 3. **Vercel:** cada alteração no GitHub publica o app sozinha.
 
-## Editores
+## Usuários e acessos
 
-Tudo pelo app, em **Ajustes › Editores** (qualquer editor pode fazer):
+Em **Ajustes › Usuários** (para o administrador e para quem tem o acesso "Convidar e gerenciar usuários"):
 
-- **Adicionar:** digite o e-mail da pessoa e toque em Adicionar. Depois avise a pessoa para abrir o app, tocar no cadeado e escolher **Primeiro acesso ou esqueci minha senha**. Chega um link no e-mail dela para criar a senha.
-- **Remover:** toque em Remover ao lado do e-mail e confirme.
-- **Esqueci minha senha:** o próprio editor resolve pelo mesmo caminho do primeiro acesso.
+- **Convidar:** nome, e-mail e as caixinhas do que a pessoa pode fazer. Ela recebe um e-mail com o link de acesso e cria a senha ao tocar nele. O link vale por 1 hora; se vencer, use **Reenviar convite**.
+- **Alterar acessos** e **Remover**, ao lado de cada pessoa.
+
+| Acesso | O que permite |
+|---|---|
+| Incluir e editar músicas | Cadastrar, corrigir letras, ajustar tamanho e colunas na TV |
+| Excluir músicas | Mandar músicas para a lixeira |
+| Repertórios | Criar, editar e excluir repertórios |
+| Convidar e gerenciar usuários | Convidar, alterar acessos e remover pessoas |
+
+Regras: quem convida só dá os acessos que ele mesmo tem e só mexe em quem não tem mais acessos que ele; ninguém altera os próprios acessos; o administrador tem tudo e não pode ser alterado nem removido. Aparência do app e lixeira são só do administrador.
+
+- **Lixeira** (Ajustes, só administrador): **Restaurar** ou **Apagar de vez**.
+- **Última alteração:** editores veem quem mexeu por último em cada música e repertório, e quando.
+- **Esqueci minha senha:** cadeado › **Primeiro acesso ou esqueci minha senha** (só para e-mails cadastrados).
 - **Trocar a própria senha:** Ajustes › Alterar minha senha.
 
-Os e-mails de acesso saem pelo Gmail configurado em Supabase › Authentication › Emails › SMTP Settings.
+Os e-mails saem pelo Gmail configurado em Supabase › Authentication › Emails › SMTP Settings.
+
+## Tocar junto
+
+Botão **Tocar junto** no topo e na barra da apresentação. Com ele ligado, quem está logado como editor **conduz**: troca de música, tamanho, colunas e saída aparecem em todos os aparelhos que também estão com o Tocar junto ligado, que **acompanham**. Quem liga depois entra direto na música que está sendo apresentada. O aparelho lembra a escolha (a TV pode ficar sempre ligada no modo).
