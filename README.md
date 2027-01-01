@@ -24,10 +24,11 @@ App para projetar as letras dos cânticos da Mocidade Espírita Ranulfo Xavier (
 
 ## Editores
 
-Para liberar outra pessoa: crie o usuário dela em Authentication › Users e rode no SQL Editor:
+Tudo pelo app, em **Ajustes › Editores** (qualquer editor pode fazer):
 
-```sql
-insert into public.editores (email) values ('email@dapessoa.com');
-```
+- **Adicionar:** digite o e-mail da pessoa e toque em Adicionar. Depois avise a pessoa para abrir o app, tocar no cadeado e escolher **Primeiro acesso ou esqueci minha senha**. Chega um link no e-mail dela para criar a senha.
+- **Remover:** toque em Remover ao lado do e-mail e confirme.
+- **Esqueci minha senha:** o próprio editor resolve pelo mesmo caminho do primeiro acesso.
+- **Trocar a própria senha:** Ajustes › Alterar minha senha.
 
-Para tirar o acesso: `delete from public.editores where email = 'email@dapessoa.com';`
+Os e-mails de acesso saem pelo Gmail configurado em Supabase › Authentication › Emails › SMTP Settings.

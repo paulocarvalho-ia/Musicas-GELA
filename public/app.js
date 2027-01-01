@@ -12,10 +12,16 @@ let erroCarga = null;
 /* ---------- conexão com o banco (Supabase) ---------- */
 const CFG = window.GELA_CONFIG || {};
 const temBanco = !!(CFG.supabaseUrl && CFG.supabaseChave && window.supabase);
-const sb = temBanco ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseChave, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
+// o link do e-mail ("primeiro acesso / esqueci minha senha") volta para o app com dados no endereço: guardamos antes que a biblioteca os leia
+const hashInicial = location.hash || '';
+const veioDoEmail = /access_token=|type=(magiclink|recovery|signup|invite)/.test(hashInicial);
+const erroDoEmail = /error_description=/.test(hashInicial) ? decodeURIComponent((hashInicial.match(/error_description=([^&]*)/) || [])[1] || '').replace(/\+/g, ' ') : '';
+const sb = temBanco ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseChave, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit' } }) : null;
 let sessaoEmail = '';
 let offline = false;
 let instalar = null;      // evento de instalação do navegador (Android/computador)
+let editores = null;      // lista de e-mails com permissão de edição (carregada ao abrir Ajustes)
+let linkEnviadoPara = '';
 const CACHE_DADOS = 'gela-dados-v1';
 
 const ui = {
@@ -125,7 +131,7 @@ function agendarAtualizacao() {
   tAtualiza = setTimeout(async () => {
     try { await baixarTudo(); } catch (e) { offline = true; }
     // não redesenha formulários em edição, para não atrapalhar quem está digitando
-    if (!['musica-editar', 'rep-editar', 'entrar'].includes(ui.tela)) render();
+    if (!['musica-editar', 'rep-editar', 'entrar', 'recuperar', 'senha'].includes(ui.tela)) render();
   }, 500);
 }
 
@@ -176,7 +182,11 @@ async function verificarEditor() {
 }
 
 /* ---------- navegação ---------- */
-function ir(tela) { ui.tela = tela; ui.confirmar = null; render(); window.scrollTo(0, 0); }
+function ir(tela) {
+  if (tela === 'recuperar') linkEnviadoPara = '';
+  ui.tela = tela; ui.confirmar = null; render(); window.scrollTo(0, 0);
+  if (tela === 'ajustes') carregarEditores();
+}
 
 function listaCat(cat) {
   return M.musicas.filter(m => cat === 'todas' || m.categoria === cat).slice().sort(cmp);
@@ -336,8 +346,53 @@ function telaAjustes() {
     `<button class="emb" data-a="emblema" data-v="${k}" aria-pressed="${(M.config.emblema || 'girassol') === k}">${svg()}<b>${nome}</b></button>`).join('')}</div>
   <div class="cabeca"><div><h1 style="font-size:1.4rem">Cópia de segurança</h1><p>Baixa todas as músicas e repertórios em um arquivo.</p></div></div>
   <div class="acoes"><button class="btn" data-a="backup">Baixar cópia (.json)</button></div>
-  <div class="cabeca"><div><h1 style="font-size:1.4rem">Conta</h1><p>Você está editando como <b>${esc(sessaoEmail)}</b>.</p></div></div>
-  <div class="acoes"><button class="btn" data-a="sair-conta">Sair da conta</button></div>`;
+  <div class="cabeca"><div><h1 style="font-size:1.4rem">Editores</h1><p>Quem está nesta lista pode incluir músicas, montar repertórios e mudar os ajustes.</p></div></div>
+  ${editoresHTML()}
+  <div class="cabeca"><div><h1 style="font-size:1.4rem">Sua conta</h1><p>Você está editando como <b>${esc(sessaoEmail)}</b>.</p></div></div>
+  <div class="acoes"><button class="btn" data-a="ir" data-v="senha">Alterar minha senha</button><button class="btn" data-a="sair-conta">Sair da conta</button></div>`;
+}
+
+function editoresHTML() {
+  if (!editores) return `<div class="aviso">Carregando a lista…</div>`;
+  const eu = sessaoEmail.toLowerCase();
+  return `<div class="painel editores">
+    <ul class="lista-ed">${editores.map(e => `<li><span>${esc(e)}${e.toLowerCase() === eu ? ' <em>(você)</em>' : ''}</span>
+      ${e.toLowerCase() === eu ? '' : (ui.confirmar === 'ed:' + e
+        ? `<span class="acoes"><button class="btn mini perigo" data-a="ed-remover-sim" data-v="${esc(e)}">Confirmar remoção</button><button class="btn mini" data-a="nao">Manter</button></span>`
+        : `<button class="btn mini perigo" data-a="ed-remover" data-v="${esc(e)}">Remover</button>`)}</li>`).join('')}</ul>
+    <form class="ed-novo" id="form-editor" novalidate>
+      <label for="ed-email">Adicionar editor</label>
+      <div class="linha-form"><input id="ed-email" type="email" placeholder="email@dapessoa.com" autocomplete="off"><button class="btn prim" type="submit">Adicionar</button></div>
+      <small>Depois de adicionar, avise a pessoa: ela abre o app, toca no cadeado e escolhe <b>Primeiro acesso ou esqueci minha senha</b>. Chega um link no e-mail dela para criar a senha.</small>
+    </form>
+  </div>`;
+}
+async function carregarEditores() {
+  if (!sb || !podeEditar) return;
+  const r = await sb.from('editores').select('email').order('email');
+  editores = r.error ? [] : r.data.map(x => x.email);
+  if (ui.tela === 'ajustes') render();
+}
+
+function telaRecuperar() {
+  if (linkEnviadoPara) return `<div class="cabeca"><div><h1>Confira seu e-mail</h1>
+    <p>Enviamos um link de acesso para <b>${esc(linkEnviadoPara)}</b>. Abra o e-mail e toque no link: o app abre e pede para você criar uma senha nova.</p>
+    <p>Não chegou em alguns minutos? Veja a caixa de spam ou promoções.</p></div></div>
+    <div class="acoes"><button class="btn" data-a="recuperar-outro">Enviar de novo</button><button class="btn" data-a="ir" data-v="musicas">Voltar</button></div>`;
+  return `<div class="cabeca"><div><h1>Primeiro acesso ou esqueci minha senha</h1><p>Digite o e-mail cadastrado como editor. Vamos mandar um link para você criar uma senha.</p></div></div>
+  <form class="form entrar" id="form-recuperar" novalidate>
+    <div class="campo"><label for="r-email">E-mail</label><input id="r-email" type="email" autocomplete="username" required></div>
+    <div class="acoes"><button class="btn prim" type="submit">Enviar link</button><button class="btn" type="button" data-a="ir" data-v="entrar">Voltar</button></div>
+  </form>`;
+}
+
+function telaSenha() {
+  return `<div class="cabeca"><div><h1>Crie sua senha</h1><p>Use pelo menos 8 caracteres. É com ela que você vai entrar para editar${sessaoEmail ? ', junto com o e-mail <b>' + esc(sessaoEmail) + '</b>' : ''}.</p></div></div>
+  <form class="form entrar" id="form-senha" novalidate>
+    <div class="campo"><label for="s-nova">Nova senha</label><input id="s-nova" type="password" autocomplete="new-password" minlength="8" required></div>
+    <div class="campo"><label for="s-conf">Repita a senha</label><input id="s-conf" type="password" autocomplete="new-password" minlength="8" required></div>
+    <div class="acoes"><button class="btn prim" type="submit">Salvar senha</button><button class="btn" type="button" data-a="ir" data-v="musicas">Agora não</button></div>
+  </form>`;
 }
 
 function telaEntrar() {
@@ -346,6 +401,7 @@ function telaEntrar() {
     <div class="campo"><label for="e-email">E-mail</label><input id="e-email" type="email" autocomplete="username" required></div>
     <div class="campo"><label for="e-senha">Senha</label><input id="e-senha" type="password" autocomplete="current-password" required></div>
     <div class="acoes"><button class="btn prim" type="submit">Entrar</button><button class="btn" type="button" data-a="ir" data-v="musicas">Voltar</button></div>
+    <button class="link" type="button" data-a="ir" data-v="recuperar">Primeiro acesso ou esqueci minha senha</button>
   </form>`;
 }
 
@@ -470,6 +526,7 @@ function render() {
   if (erroCarga) { app.innerHTML = `<div class="casca"><div class="carregando"><div><h1 style="font-family:var(--f-titulo);font-weight:400">Não foi possível abrir os cânticos</h1><p>${esc(erroCarga)}</p><button class="btn" onclick="location.reload()">Tentar de novo</button></div></div></div>`; return; }
   if (!M || !R) { app.innerHTML = `<div class="casca"><div class="carregando"><div>${girassolSVG()}<p>Carregando os cânticos…</p></div></div></div>`; return; }
   if (!podeEditar && ['musica-editar', 'rep-editar', 'ajustes'].includes(ui.tela)) ui.tela = 'musicas';
+  if (ui.tela === 'senha' && !sessaoEmail) ui.tela = 'musicas';
   if (ui.tela === 'musica-editar' && !ui.rasc) ui.tela = 'musicas';
   if (ui.tela === 'rep-editar' && !ui.repRasc) ui.tela = 'repertorios';
   let corpo;
@@ -480,6 +537,8 @@ function render() {
     case 'rep-editar': corpo = telaRepEditar(); break;
     case 'ajustes': corpo = telaAjustes(); break;
     case 'entrar': corpo = podeEditar || !sb ? (ui.tela = 'musicas', telaMusicas()) : telaEntrar(); break;
+    case 'recuperar': corpo = !sb ? (ui.tela = 'musicas', telaMusicas()) : telaRecuperar(); break;
+    case 'senha': corpo = telaSenha(); break;
     default: ui.tela = 'musicas'; corpo = telaMusicas();
   }
   app.innerHTML = ui.tela === 'apresentar' ? corpo : topo() + `<main class="casca${ui.tela === 'musicas' ? ' tela-musicas' : ''}">${corpo}</main>`;
@@ -568,6 +627,11 @@ const acoes = {
     const a = document.createElement('a'); a.href = url; a.download = 'canticos-gela-' + hoje() + '.json';
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   },
+  'recuperar-outro': () => { linkEnviadoPara = ''; render(); },
+  'ed-remover': v => { ui.confirmar = 'ed:' + v; render(); },
+  'ed-remover-sim': async v => {
+    if (await gravar([() => conferir(sb.from('editores').delete().eq('email', v).select('email'))], v + ' não é mais editor.')) { ui.confirmar = null; await carregarEditores(); }
+  },
   'sair-conta': async () => { try { await sb.auth.signOut(); } catch (e) {} podeEditar = false; sessaoEmail = ''; toast('Você saiu da conta.'); ir('musicas'); },
   instalar: async () => {
     if (!instalar) return;
@@ -625,7 +689,48 @@ document.addEventListener('mousemove', () => { if (ui.tela === 'apresentar' && D
 document.addEventListener('visibilitychange', () => { if (ui.tela === 'apresentar' && document.visibilityState === 'visible') { try { navigator.wakeLock?.request('screen').catch(() => {}); } catch (e) {} } });
 
 document.addEventListener('submit', async e => {
-  if (e.target.id !== 'form-entrar') return;
+  const id = e.target.id;
+  if (id === 'form-recuperar') {
+    e.preventDefault();
+    const email = $('#r-email').value.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('Digite um e-mail válido.'); return; }
+    ocupado(true);
+    try {
+      const lib = await sb.rpc('email_liberado', { e: email });
+      if (lib.error) { toast(msgErro(lib.error)); return; }
+      if (lib.data !== true) { toast('Este e-mail não está na lista de editores. Peça a um editor para incluir você em Ajustes.'); return; }
+      const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true, emailRedirectTo: location.origin + location.pathname } });
+      if (error) {
+        const t = String(error.message || '');
+        toast(/rate|seconds|too many/i.test(t) ? 'Um link acabou de ser enviado. Espere um minuto antes de pedir outro.' : /not authorized|Signups not allowed/i.test(t) ? 'O envio de e-mails ainda não está configurado. Avise o responsável pelo app.' : msgErro(error));
+        return;
+      }
+      linkEnviadoPara = email; render();
+    } finally { ocupado(false); }
+    return;
+  }
+  if (id === 'form-senha') {
+    e.preventDefault();
+    const a = $('#s-nova').value, b = $('#s-conf').value;
+    if (a.length < 8) { toast('A senha precisa ter pelo menos 8 caracteres.'); return; }
+    if (a !== b) { toast('As duas senhas estão diferentes. Digite de novo.'); return; }
+    ocupado(true);
+    try {
+      const { error } = await sb.auth.updateUser({ password: a });
+      if (error) { toast(/different|same/i.test(error.message) ? 'Escolha uma senha diferente da anterior.' : /weak|short/i.test(error.message) ? 'Senha fraca. Use mais caracteres, misturando letras e números.' : msgErro(error)); return; }
+      toast('Senha salva. Use-a, com o seu e-mail, para entrar.'); ir(podeEditar ? 'musicas' : 'musicas');
+    } finally { ocupado(false); }
+    return;
+  }
+  if (id === 'form-editor') {
+    e.preventDefault();
+    const email = $('#ed-email').value.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('Digite um e-mail válido.'); return; }
+    if ((editores || []).some(x => x.toLowerCase() === email)) { toast('Esse e-mail já é editor.'); return; }
+    if (await gravar([() => sb.from('editores').insert({ email }).select('email')], email + ' agora é editor. Avise a pessoa para fazer o primeiro acesso.')) await carregarEditores();
+    return;
+  }
+  if (id !== 'form-entrar') return;
   e.preventDefault();
   const email = $('#e-email').value.trim(), senha = $('#e-senha').value;
   if (!email || !senha) { toast('Preencha o e-mail e a senha.'); return; }
@@ -643,7 +748,7 @@ document.addEventListener('submit', async e => {
 async function carregar() {
   lerNav();
   if (ui.tela === 'apresentar') ui.ajuste = null;
-  if (ui.tela === 'entrar') ui.tela = 'musicas';
+  if (['entrar', 'recuperar', 'senha'].includes(ui.tela)) ui.tela = 'musicas';
   const c = sb ? lerCache() : null;
   if (c) { M = c.M; M.config = M.config || {}; R = c.R; }
   render();
@@ -661,8 +766,17 @@ async function carregar() {
   render();
   document.fonts?.ready?.then(() => { if (ui.tela === 'apresentar') ajustar(); else caberGrade(); });
   if (sb) {
-    verificarEditor();
-    sb.auth.onAuthStateChange(() => verificarEditor());
+    await verificarEditor();
+    if (veioDoEmail && sessaoEmail) {
+      history.replaceState(null, '', location.pathname);
+      if (!podeEditar) { toast('Este e-mail não está liberado para editar.'); }
+      else { ui.tela = 'senha'; render(); toast('Acesso confirmado. Agora crie sua senha.'); }
+    } else if (erroDoEmail) {
+      history.replaceState(null, '', location.pathname);
+      toast(/expired|invalid/i.test(erroDoEmail) ? 'Este link expirou ou já foi usado. Peça um novo em Primeiro acesso ou esqueci minha senha.' : 'Não foi possível entrar pelo link. Peça um novo.');
+    }
+    // a biblioteca pede para não chamar o banco dentro deste aviso; por isso o setTimeout
+    sb.auth.onAuthStateChange(() => setTimeout(verificarEditor, 0));
     sb.channel('gela').on('postgres_changes', { event: '*', schema: 'public' }, () => agendarAtualizacao()).subscribe();
     // ao voltar para o app (tela que dormiu, aba que ficou escondida), confere se há novidades
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') agendarAtualizacao(); });

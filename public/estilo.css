@@ -192,3 +192,14 @@ button{cursor:pointer}
 .btn-entrar:hover{color:var(--tinta);border-color:var(--suave)}
 .chip-off{font-size:.78rem;font-weight:700;color:var(--agitada);background:var(--agitada-fundo);border-radius:999px;padding:.3rem .7rem;white-space:nowrap}
 .form.entrar{max-width:26rem}
+button.link{background:none;border:0;padding:.2rem 0;color:var(--lenta);font-weight:600;text-decoration:underline;text-underline-offset:3px;justify-self:start;cursor:pointer}
+.editores{display:grid;gap:1rem;max-width:40rem}
+.lista-ed{list-style:none;margin:0;padding:0;display:grid;gap:.4rem}
+.lista-ed li{display:flex;justify-content:space-between;align-items:center;gap:.8rem;flex-wrap:wrap;background:var(--sup2);border:1px solid var(--linha);border-radius:10px;padding:.5rem .75rem}
+.lista-ed li>span{min-width:0;overflow-wrap:anywhere;font-weight:600}
+.lista-ed em{font-style:normal;color:var(--suave);font-weight:400}
+.ed-novo{display:grid;gap:.4rem}
+.ed-novo label{font-weight:700;font-size:.9rem}
+.ed-novo small{color:var(--suave)}
+.linha-form{display:flex;gap:.5rem;flex-wrap:wrap}
+.linha-form input{flex:1;min-width:12rem;border:1px solid var(--linha);background:var(--sup);border-radius:10px;padding:.6rem .8rem}

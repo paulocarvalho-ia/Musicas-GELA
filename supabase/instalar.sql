@@ -59,6 +59,8 @@ grant select on public.musicas, public.repertorios, public.ajustes to anon, auth
 grant insert, update, delete on public.musicas, public.repertorios, public.ajustes to authenticated;
 revoke all on public.editores from anon, authenticated;
 
+-- (editores pelo app e "esqueci minha senha": ver o bloco 7 no fim do arquivo)
+
 do $$
 declare t text;
 begin
@@ -1128,5 +1130,31 @@ Vento e a luz', 0, 1.0) on conflict do nothing;
 
 insert into public.repertorios (id, nome, data, ids) values ('rep-mw6q7dpbbsu6', '07/11', '2026-11-07'::date, array['pra-melhorar', 'eu-livre', 'diga-a-si-mesmo', 'conquista', 'forca-do-bem', 'alem-do-veu', 'deus-conosco', 'dor-e-confianca']::text[]) on conflict do nothing;
 insert into public.repertorios (id, nome, data, ids) values ('rep-mwgqo30e1zzf', '14/11', '2026-11-14'::date, array['pra-melhorar', 'apenas-amar', 'daqui-so-se-leva-o-amor', 'lei-de-amor', 'diga-a-si-mesmo', 'eu-livre', 'sinta', 'brasil-terra-da-esperanca', 'mar-da-vida']::text[]) on conflict do nothing;
+
+-- 7) Editores pelo app e "esqueci minha senha"
+
+-- Editores veem, adicionam e removem editores pelo app (Ajustes → Editores)
+grant select, insert, delete on public.editores to authenticated;
+drop policy if exists "editores veem a lista" on public.editores;
+drop policy if exists "editores adicionam" on public.editores;
+drop policy if exists "editores removem" on public.editores;
+create policy "editores veem a lista" on public.editores for select to authenticated using (public.sou_editor());
+create policy "editores adicionam" on public.editores for insert to authenticated with check (public.sou_editor());
+create policy "editores removem" on public.editores for delete to authenticated using (public.sou_editor());
+
+-- E-mails sempre em minúsculas, para não haver duplicados
+update public.editores set email = lower(trim(email)) where email <> lower(trim(email));
+alter table public.editores drop constraint if exists editores_email_minusculo;
+alter table public.editores add constraint editores_email_minusculo check (email = lower(trim(email)));
+
+-- O app confere se o e-mail é de um editor antes de mandar o link de acesso
+create or replace function public.email_liberado(e text)
+returns boolean
+language sql stable security definer
+set search_path = public
+as $$
+  select exists (select 1 from public.editores where email = lower(trim(coalesce(e, ''))));
+$$;
+grant execute on function public.email_liberado(text) to anon, authenticated;
 
 -- Pronto. Confira em Table Editor: musicas (47 linhas) e repertorios.
