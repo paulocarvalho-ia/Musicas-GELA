@@ -231,3 +231,5 @@ button.link{background:none;border:0;padding:.2rem 0;color:var(--lenta);font-wei
 .btn-junto-topo[aria-pressed="true"]{background:var(--sol);border-color:var(--sol);color:#1c1405}
 .show-barra .btn-junto[aria-pressed="true"]{background:#2f5597;border-color:#2f5597;color:#fff}
 .junto-on{color:#f2b51d;font-weight:700;margin-right:.4em}
+.meu-nome{display:grid;gap:.4rem;max-width:32rem;margin-bottom:.9rem}
+.meu-nome label{font-weight:700;font-size:.9rem}

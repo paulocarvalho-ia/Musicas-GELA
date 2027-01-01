@@ -42,6 +42,7 @@ Regras: quem convida só dá os acessos que ele mesmo tem e só mexe em quem nã
 - **Última alteração:** editores veem quem mexeu por último em cada música e repertório, e quando.
 - **Esqueci minha senha:** cadeado › **Primeiro acesso ou esqueci minha senha** (só para e-mails cadastrados).
 - **Trocar a própria senha:** Ajustes › Alterar minha senha.
+- **Trocar o próprio nome:** Ajustes › Sua conta › Seu nome no app.
 
 Os e-mails saem pelo Gmail configurado em Supabase › Authentication › Emails › SMTP Settings.
 

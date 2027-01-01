@@ -462,6 +462,10 @@ function telaAjustes() {
   <div class="cabeca sub"><div><h2>Cópia de segurança</h2><p>Baixa todas as músicas e repertórios em um arquivo.</p></div></div>
   <div class="acoes"><button class="btn" data-a="backup">Baixar cópia (.json)</button></div>
   <div class="cabeca sub"><div><h2>Sua conta</h2><p>Você está editando como <b>${esc(sessaoEmail)}</b>${souAdmin ? ', com todos os acessos (administrador).' : meus.length ? '. Seus acessos: ' + esc(meus.join(', ').toLowerCase()) + '.' : ', mas ainda sem acessos.'}</p></div></div>
+  <form class="meu-nome" id="form-nome" novalidate>
+    <label for="mn-nome">Seu nome no app</label>
+    <div class="linha-form"><input id="mn-nome" maxlength="60" autocomplete="name" value="${esc(A.nome || '')}" placeholder="Como você quer aparecer"><button class="btn" type="submit">Salvar nome</button></div>
+  </form>
   <div class="acoes"><button class="btn" data-a="ir" data-v="senha">Alterar minha senha</button><button class="btn" data-a="sair-conta">Sair da conta</button></div>`;
 }
 
@@ -883,6 +887,19 @@ document.addEventListener('submit', async e => {
       const { error } = await sb.auth.updateUser({ password: a });
       if (error) { toast(/different|same/i.test(error.message) ? 'Escolha uma senha diferente da anterior.' : /weak|short/i.test(error.message) ? 'Senha fraca. Use mais caracteres, misturando letras e números.' : msgErro(error)); return; }
       toast('Senha salva. Use-a, com o seu e-mail, para entrar.'); ir(podeEditar ? 'musicas' : 'musicas');
+    } finally { ocupado(false); }
+    return;
+  }
+  if (id === 'form-nome') {
+    e.preventDefault();
+    const nome = $('#mn-nome').value.trim();
+    if (!nome) { toast('Digite o seu nome.'); return; }
+    if (nome === (A.nome || '')) { toast('Esse já é o seu nome no app.'); return; }
+    ocupado(true);
+    try {
+      const r = await sb.rpc('mudar_meu_nome', { n: nome });
+      if (r.error || r.data !== true) { toast(r.error ? msgErro(r.error) : 'Não foi possível salvar o nome. Entre de novo e tente outra vez.'); return; }
+      A = { ...A, nome }; await carregarEditores(); render(); toast('Pronto, agora você aparece como ' + nome + '.');
     } finally { ocupado(false); }
     return;
   }

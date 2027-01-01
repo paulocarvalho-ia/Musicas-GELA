@@ -1369,4 +1369,19 @@ create policy "remover" on public.editores for delete to authenticated
   using (public.tem('usuarios') and papel = 'editor' and email <> lower(coalesce(auth.jwt() ->> 'email', ''))
     and public.cabe(pode_musicas, pode_excluir, pode_repertorios, pode_usuarios));
 
+-- 10) Cada pessoa muda o próprio nome pelo app
+create or replace function public.mudar_meu_nome(n text)
+returns boolean
+language plpgsql security definer
+set search_path = public
+as $$
+declare quem text := lower(coalesce(auth.jwt() ->> 'email', ''));
+begin
+  if quem = '' or length(trim(coalesce(n, ''))) = 0 then return false; end if;
+  update public.editores set nome = left(trim(n), 60) where email = quem;
+  return found;
+end $$;
+revoke execute on function public.mudar_meu_nome(text) from public, anon;
+grant execute on function public.mudar_meu_nome(text) to authenticated;
+
 -- Pronto. Confira em Table Editor: musicas (47 linhas) e repertorios.
